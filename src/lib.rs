@@ -305,11 +305,147 @@ pub fn summarize(entries: &[LogEntry<'_>]) -> Summary {
     summary
 }
 
+/// Demonstrates Rust ownership by creating a new owned `String`.
+///
+/// The input `&str` is borrowed for the duration of this function, while the
+/// returned `String` is a separate owned copy.  In Go, both strings can refer
+/// to the same underlying bytes; Rust makes the ownership boundary explicit.
+///
+/// # Example
+///
+/// ```
+/// use rusttish::copy_message;
+///
+/// let borrowed = "server started";
+/// let owned = copy_message(borrowed);
+///
+/// assert_eq!(owned, "server started");
+/// ```
+pub fn copy_message(message: &str) -> String {
+    // `to_owned()` copies the borrowed text and moves the new `String` to caller.
+    message.to_owned()
+}
+
+/// Demonstrates `Option<T>` by finding the first entry with a matching level.
+///
+/// `Option::Some` represents success with a value, while `Option::None`
+/// represents no match.  This is similar to a Go `(value, bool)` result.
+// The named lifetime is kept intentionally to show the Go-to-Rust borrow relationship.
+#[allow(clippy::needless_lifetimes)]
+pub fn find_entry<'a>(input: &'a str, requested_level: Level) -> Option<LogEntry<'a>> {
+    // Borrowed entries are created by parsing the input.
+    let entries = parse_entries(input).ok()?;
+    // `find` returns the first matching entry or `None`.
+    entries
+        .into_iter()
+        .find(|entry| entry.level == requested_level)
+}
+
+/// Demonstrates `Box<T>` and trait objects with a parsing error.
+///
+/// # What is `Box<T>`?
+///
+/// `Box<T>` is Rust's owned heap-allocation pointer:
+///
+/// ```text
+/// Box<T>
+/// │    └─ the type stored and owned by the box
+/// └────── an owning pointer to T's heap allocation
+/// ```
+///
+/// `T` can be a concrete type such as `String`, or a trait object such as
+/// `dyn Error`.  The box owns the value and deallocates it automatically when
+/// the box goes out of scope.
+///
+/// `Box<dyn Error>` owns an error value of an unknown concrete type while
+/// exposing only the common [`Error`] interface.  This is useful when a
+/// function may later return several error types, just as Go interfaces can
+/// hide a concrete error implementation.
+///
+/// # Ownership in this example
+///
+/// - `ParseError` is first created as a concrete Rust value.
+/// - `Box::new(error)` moves that value into a heap allocation.
+/// - The resulting `Box<dyn Error>` owns the allocation.
+/// - Calling `to_string()` uses the [`Error`] and [`fmt::Display`] interfaces.
+///
+/// # Example
+///
+/// ```
+/// use rusttish::{box_parse_error, ParseError};
+///
+/// let error = ParseError::UnknownLevel {
+///     line: 1,
+///     level: "TRACE".to_owned(),
+/// };
+/// let boxed = box_parse_error(error);
+/// assert_eq!(
+///     boxed.to_string(),
+///     "line 1: unknown log level \"TRACE\""
+/// );
+/// ```
+pub fn box_parse_error(error: ParseError) -> Box<dyn Error> {
+    // `Box::new` allocates the concrete `ParseError` on the heap.
+    let boxed: Box<dyn Error> = Box::new(error);
+    // Return the boxed trait object; no concrete error type is exposed.
+    boxed
+}
+
+/// Demonstrates parsing with a boxed standard error return type.
+///
+/// The concrete [`ParseError`] is converted into `Box<dyn Error>`.  Callers
+/// can handle it uniformly with the [`Error`] trait instead of naming every
+/// concrete error type.
+// The named lifetime is kept intentionally to show which input owns returned messages.
+#[allow(clippy::needless_lifetimes)]
+pub fn parse_entries_boxed<'a>(input: &'a str) -> Result<Vec<LogEntry<'a>>, Box<dyn Error>> {
+    // `parse_entries` produces `Result<T, ParseError>`.
+    parse_entries(input)
+        // `map_err` converts only the `Err` variant.
+        .map_err(|error| {
+            // `Box::new` moves the concrete error behind a heap allocation.
+            let boxed_error: Box<dyn Error> = Box::new(error);
+            // Return the converted trait object.
+            boxed_error
+        })
+}
+
+/// A Rust trait implemented by types that have a fixed text label.
+///
+/// A Go interface describes methods, and Rust traits serve a similar purpose.
+/// Unlike Go, Rust traits can be implemented for existing types and are
+/// commonly resolved statically by generics.
+pub trait TextLabel {
+    /// Returns the text representation of a value.
+    fn text_label(&self) -> &'static str;
+}
+
+/// Implements the example trait for every supported log level.
+impl TextLabel for Level {
+    /// Maps a Rust enum variant to the text accepted by the parser.
+    fn text_label(&self) -> &'static str {
+        // Match the enum without moving it because `&self` only borrows it.
+        match self {
+            // Return a string slice for each level.
+            Level::Debug => "DEBUG",
+            // Return a string slice for each level.
+            Level::Info => "INFO",
+            // Return a string slice for each level.
+            Level::Warn => "WARN",
+            // Return a string slice for each level.
+            Level::Error => "ERROR",
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     // Import only the library items needed by these tests.  `super` refers to
     // the parent `lib` module, while `super::Summary` is used directly below.
-    use super::{parse_entries, summarize, Level, ParseError};
+    use super::{
+        box_parse_error, copy_message, find_entry, parse_entries, parse_entries_boxed, summarize,
+        Level, ParseError, TextLabel,
+    };
 
     #[test]
     fn parses_levels_and_borrows_messages() {
@@ -375,5 +511,59 @@ mod tests {
                 error: 1,
             }
         );
+    }
+
+    #[test]
+    fn copies_a_borrowed_message_into_owned_text() {
+        // Create a borrowed text slice.
+        let borrowed = "server started";
+        // Copy it into an owned `String`.
+        let owned = copy_message(borrowed);
+        // Verify the owned result.
+        assert_eq!(owned, "server started");
+    }
+
+    #[test]
+    fn finds_an_entry_with_option() {
+        // Parse input containing an ERROR entry.
+        let input = "INFO: ready\nERROR: failed";
+        // Find the first ERROR entry.
+        let found = find_entry(input, Level::Error);
+        // Verify `Some` contains the expected entry.
+        assert_eq!(found.map(|entry| entry.message), Some("failed"));
+        // Verify that a missing level becomes `None`.
+        assert_eq!(find_entry(input, Level::Warn), None);
+    }
+
+    #[test]
+    fn boxes_and_formats_a_parse_error() {
+        // Construct the concrete parsing error.
+        let error = ParseError::UnknownLevel {
+            line: 2,
+            level: "TRACE".to_owned(),
+        };
+        // Box it behind `dyn Error`.
+        let boxed = box_parse_error(error);
+        // Verify display behavior through the trait object.
+        assert_eq!(boxed.to_string(), "line 2: unknown log level \"TRACE\"");
+    }
+
+    #[test]
+    fn converts_parse_errors_to_boxed_errors() {
+        // Provide intentionally invalid input.
+        let result = parse_entries_boxed("TRACE: details");
+        // Extract the boxed error.
+        let error = result.unwrap_err();
+        // Verify it supports the standard `Error` display behavior.
+        assert_eq!(error.to_string(), "line 1: unknown log level \"TRACE\"");
+    }
+
+    #[test]
+    fn maps_levels_with_the_text_label_trait() {
+        // Verify trait dispatch for every enum variant.
+        assert_eq!(Level::Debug.text_label(), "DEBUG");
+        assert_eq!(Level::Info.text_label(), "INFO");
+        assert_eq!(Level::Warn.text_label(), "WARN");
+        assert_eq!(Level::Error.text_label(), "ERROR");
     }
 }

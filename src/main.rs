@@ -12,21 +12,26 @@ fn main() {
     } // End the error-handling branch.
 } // End the entry point.
 
+// Definition of `Box<T>`:
+// `Box<T>` is an owning smart pointer that stores a value of type `T` on the
+// heap instead of directly on the stack.  When the `Box` is dropped, Rust
+// automatically drops `T` and frees the heap memory.
+//
+// `dyn Error` means "some concrete type that implements the `Error` trait."
+// Therefore, `Box<dyn Error>` owns a heap-allocated error while allowing
+// callers to treat different concrete error types uniformly.
 fn run() -> Result<(), Box<dyn Error>> {
     // Return success or any boxed standard error.
     let mut args = env::args_os().skip(1); // Iterate over OS-native arguments, skipping the program name.
-    let path =
-        args // Start retrieving the required input path.
-            .next() // Get the next argument, if one was supplied.
-            .map(PathBuf::from) // Convert the OS string into an owned path.
-            .ok_or_else(|| {
-                io::Error::new(io::ErrorKind::InvalidInput, "usage: rusttish <log-file>")
-            })?; // Turn missing input into an error; ? returns it from run.
+    let path = args // Start retrieving the required input path.
+        .next() // Get the next argument, if one was supplied.
+        .map(PathBuf::from) // Convert the OS string into an owned path.
+        .ok_or_else(usage_error)?; // Turn missing input into the boxed helper error; ? returns it from run.
     if args.next().is_some() {
         // Reject any additional argument.
         return Err(
             // Return an error instead of silently ignoring extra input.
-            io::Error::new(io::ErrorKind::InvalidInput, "usage: rusttish <log-file>").into(), // Convert the I/O error into the boxed error return type.
+            usage_error(), // Build a boxed usage error through the helper.
         ); // Finish returning the invalid-arguments error.
     } // End the argument-count check.
 
@@ -42,3 +47,12 @@ fn run() -> Result<(), Box<dyn Error>> {
 
     Ok(()) // Return the success variant of Result; () means there is no success value.
 } // End run.
+
+fn usage_error() -> Box<dyn Error> {
+    // Create a concrete standard-library I/O error.
+    let error = io::Error::new(io::ErrorKind::InvalidInput, "usage: rusttish <log-file>");
+    // Convert the concrete error into a heap-owned trait object.
+    let boxed_error: Box<dyn Error> = Box::new(error);
+    // Return the boxed error through the common `Error` interface.
+    boxed_error
+} // End the boxed-error helper.
