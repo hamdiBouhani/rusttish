@@ -4,6 +4,15 @@
 //! provide log text as a string slice, and [`parse_entries`] returns entries
 //! that borrow their message text from that input.  This makes the parser easy
 //! to test and avoids copying the message for every log line.
+//!
+//! # For Go developers
+//!
+//! If you are familiar with Go, read Rust lifetimes as a compile-time safety
+//! rule that replaces some checks Go would rely on garbage collection to solve.
+//! In Go, a slice or string reference can remain in a value after its source
+//! string is no longer reachable, because the garbage collector keeps source
+//! memory alive.  In Rust, lifetimes tell the compiler exactly how source data
+//! and borrowed data relate, so invalid references are rejected at compile time.
 
 use std::error::Error;
 use std::fmt;
@@ -31,11 +40,94 @@ pub enum Level {
 /// `message` is an `&str`, so it borrows text from the original input rather
 /// than allocating and owning a separate `String`.  The lifetime `'a` links
 /// that borrow to the lifetime of the input slice supplied to [`parse_entries`].
+///
+/// # What does `'a` mean?
+///
+/// `'a` is a **lifetime parameter**: a name representing how long the borrowed
+/// message is valid.  It is declared by `LogEntry<'a>` and used by
+/// `pub message: &'a str`.
+///
+/// - `'a` is not a memory duration or a value.
+/// - A lifetime name always starts with an apostrophe.
+/// - `'a` can represent the lifetime of a local variable, a function call, or
+///   another borrow.  It does not choose a fixed lifetime.
+/// - The lifetime may be long or short.  The compiler determines the shortest
+///   valid lifetime that still keeps all borrows safe.
+///
+/// This is the expanded reading of the type:
+///
+/// ```text
+/// LogEntry<'a>
+///     │    │
+///     │    └─ lifetime parameter: "some borrow duration"
+///     └────── name of the struct
+/// ```
+///
+/// For the message field:
+///
+/// ```text
+/// &'a str
+/// │  └── borrowed string slice
+/// └───── borrow valid for lifetime 'a
+/// ```
+///
+/// # Example
+///
+/// `parse_entries` gives every returned entry the lifetime of `input`.  As long
+/// as `input` remains alive, `entry.message` may borrow text from it.
+///
+/// For a Go developer, think of it as:
+///
+/// ```text
+/// input ───── owns text in memory
+///              │
+///              └─ message ─ borrows a view of that text
+/// ```
+///
+/// Unlike Go, Rust does not need garbage collection to keep `input` alive.
+/// Instead, the compiler uses `'a` to prevent `message` from being used after
+/// `input` has been released.
+///
+/// ```
+/// use rusttish::{parse_entries, Level};
+///
+/// let input = String::from("INFO: server started");
+/// let entries = parse_entries(&input).unwrap();
+///
+/// assert_eq!(entries.len(), 1);
+/// assert_eq!(entries[0].level, Level::Info);
+/// assert_eq!(entries[0].message, "server started");
+/// ```
+///
+/// # Lifetime rule
+///
+/// The input and every entry borrowing from it must follow the usual Rust
+/// lifetime rule: the borrowed message cannot outlive the input that owns the
+/// text.  Rust rejects this because `input` is dropped before `entries` is used:
+///
+/// ```compile_fail
+/// use rusttish::parse_entries;
+///
+/// let entries = {
+///     let input = String::from("INFO: server started");
+///     parse_entries(&input).unwrap()
+/// };
+///
+/// // The `input` String no longer exists, so `entries[0].message` would point
+/// // to memory that has already been released.
+/// println!("{}", entries[0].message);
+/// ```
 #[derive(Debug, PartialEq, Eq)]
 pub struct LogEntry<'a> {
     /// The severity parsed from the text before the first colon.
     pub level: Level,
     /// The trimmed text after the colon.
+    ///
+    /// `&'a str` means: "a borrowed string slice that is valid for lifetime
+    /// `'a`."  The `'a` on this field is the same `'a` declared on
+    /// `LogEntry<'a>`.  The parser gives this field the lifetime of the
+    /// original `input` slice, so Rust guarantees that `input` remains valid
+    /// for as long as this message borrow is used.
     pub message: &'a str,
 }
 
@@ -108,7 +200,30 @@ impl Error for ParseError {}
 /// Returns [`ParseError::InvalidFormat`] when the colon is missing or the
 /// message is empty.  Returns [`ParseError::UnknownLevel`] when the trimmed
 /// level is not `DEBUG`, `INFO`, `WARN`, or `ERROR`.
-pub fn parse_entries(input: &str) -> Result<Vec<LogEntry<'_>>, ParseError> {
+///
+/// # Lifetimes for Go developers
+///
+/// This explicit lifetime parameter makes the dependency clear:
+///
+/// ```text
+/// pub fn parse_entries<'a>(
+///     input: &'a str,
+/// ) -> Result<Vec<LogEntry<'a>>, ParseError>
+/// ```
+///
+/// - `'a` declares a lifetime name for this function call.
+/// - `input: &'a str` means `input` is a borrowed string valid for `'a`.
+/// - `Vec<LogEntry<'a>>` means every returned entry borrows text valid for the
+///   same lifetime `'a`.
+///
+/// In Go terms, this is a compiler-checked promise that every returned
+/// `message` depends on `input`.  Go lets garbage collection enforce source
+/// lifetime; Rust requires the relationship to be represented at compile time.
+// Explicit lifetimes are retained here for readability.  Rust can infer the
+// same relationship from `&str` and `LogEntry<'_>`, but the named lifetime
+// makes the borrow relationship easier to see while learning.
+#[allow(clippy::needless_lifetimes)]
+pub fn parse_entries<'a>(input: &'a str) -> Result<Vec<LogEntry<'a>>, ParseError> {
     // `lines()` separates the input by line endings.  `enumerate()` supplies
     // a zero-based index; that index is converted to a one-based line number
     // for all user-facing errors.
