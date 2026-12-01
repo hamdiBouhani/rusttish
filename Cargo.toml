@@ -1,0 +1,8 @@
+[package]
+name = "rusttish"
+version = "0.1.0"
+edition = "2021"
+description = "A hands-on Go-to-Rust learning project: a command-line log analyzer"
+license = "Apache-2.0"
+
+[dependencies]

@@ -1,0 +1,5 @@
+INFO: server started
+DEBUG: listening on 127.0.0.1:8080
+WARN: retrying database connection
+ERROR: request failed: connection refused
+INFO: database connection restored
